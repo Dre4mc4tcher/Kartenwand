@@ -462,7 +462,7 @@ function chunk(a, n) { const o = []; for (let i = 0; i < a.length; i += n) o.pus
   let armedOne = false, armedAll = false, armTimer1 = 0, armTimerAll = 0;
 
   /* ---------- Lokaler Speicher (IndexedDB) für Bilder und Kartendaten ---------- */
-  const IMG = { db: null, off: false, have: new Set(), urls: new Map(), direct: new Set(), pending: new Map(), queue: [], queued: new Set(), active: 0, cors: true, fails: 0, okOnce: false, pauseUntil: 0, netTotal: 0, netDone: 0 };
+  const IMG = { local: new Set(), db: null, off: false, have: new Set(), urls: new Map(), direct: new Set(), pending: new Map(), queue: [], queued: new Set(), active: 0, cors: true, fails: 0, okOnce: false, pauseUntil: 0, netTotal: 0, netDone: 0 };
   let lbTok = 0, pumping = false, clrTimer = 0;
   function idbOpen() {
     return new Promise((resolve, reject) => {
@@ -572,7 +572,7 @@ function chunk(a, n) { const o = []; for (let i = 0; i < a.length; i += n) o.pus
   function updateImgInfo() {
     const el = $('imginfo'), b = $('imgclear');
     if (IMG.off) { el.textContent = 'Der lokale Bildspeicher ist in diesem Browser nicht verfügbar.'; b.hidden = true; return; }
-    el.textContent = 'Lokal gespeicherte Bilder: ' + IMG.have.size;
+    el.textContent = 'Lokal gespeicherte Bilder: ' + IMG.have.size + (IMG.local.size ? ' · aus dem Repository: ' + IMG.local.size : '');
     b.hidden = !IMG.have.size;
   }
   async function work(u) {
@@ -588,12 +588,12 @@ function chunk(a, n) { const o = []; for (let i = 0; i < a.length; i += n) o.pus
     if (pumping) return;
     pumping = true;
     while (IMG.queue.length) {
-      if (IMG.active >= 4) { await sleep(60); continue; }
+      if (IMG.active >= 8) { await sleep(40); continue; }
       const u = IMG.queue.shift();
       const net = !IMG.have.has(u);
       IMG.active++;
       work(u).finally(() => { IMG.active--; });
-      await sleep(net && IMG.cors ? 100 : 0);
+      await sleep(net && IMG.cors ? 40 : 0);
     }
     pumping = false;
   }
@@ -605,14 +605,15 @@ function chunk(a, n) { const o = []; for (let i = 0; i < a.length; i += n) o.pus
   }
   function hydrate() {
     for (const img of $('grid').querySelectorAll('img[data-u]')) {
-      const u = img.dataset.u, b = IMG.urls.get(u);
-      if (b) img.src = b;
+      const u = img.dataset.u, b = IMG.urls.get(u), loc = localSrc(u);
+      if (loc) { img.dataset.local = '1'; img.loading = 'lazy'; img.src = loc; }
+      else if (b) img.src = b;
       else if (IMG.direct.has(u) || (!IMG.cors && !IMG.have.has(u))) { IMG.direct.add(u); img.src = u; }
       else enqueue(u);
     }
   }
   function prefetchAll() {
-    for (const g of visibleGroups()) { const c = S.index.get(g.key); if (c && c.img[0]) enqueue(c.img[0].n); }
+    for (const g of visibleGroups()) { const c = S.index.get(g.key); if (c && c.img[0] && !localSrc(c.img[0].n)) enqueue(c.img[0].n); }
   }
   $('imgclear').addEventListener('click', async () => {
     const b = $('imgclear');
@@ -627,6 +628,37 @@ function chunk(a, n) { const o = []; for (let i = 0; i < a.length; i += n) o.pus
     IMG.urls.clear(); IMG.have.clear(); IMG.direct.clear(); IMG.queued.clear();
     updateImgInfo(); render(); prefetchAll();
   });
+
+  /* ---------- Bilder aus dem Repository (bilder/index.json) ---------- */
+  const LOCAL_RE = /\/normal\/(front|back)\/[0-9a-f]\/[0-9a-f]\/([0-9a-f-]{36})\.jpg/i;
+  function localName(u) {
+    const m = LOCAL_RE.exec(String(u || ''));
+    return m ? m[2].toLowerCase() + (m[1].toLowerCase() === 'back' ? '_back' : '') + '.jpg' : '';
+  }
+  function localSrc(u) {
+    const n = localName(u);
+    return n && IMG.local.has(n) ? 'bilder/' + n : '';
+  }
+  async function loadLocalIndex() {
+    if (location.protocol === 'file:') return;
+    try {
+      const res = await fetch('bilder/index.json', { cache: 'no-cache' });
+      if (!res.ok) return;
+      const arr = await res.json();
+      if (Array.isArray(arr)) for (const n of arr) IMG.local.add(String(n));
+    } catch (e) { /* keine Bilder im Repository: alles kommt von Scryfall */ }
+    updateImgInfo();
+  }
+  $('grid').addEventListener('error', e => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement) || img.dataset.local !== '1') return;
+    delete img.dataset.local;
+    const n = localName(img.dataset.u);
+    if (n) IMG.local.delete(n);
+    img.removeAttribute('src');
+    enqueue(img.dataset.u);
+    updateImgInfo();
+  }, true);
 
   /* ---------- Scryfall ---------- */
   async function postCollection(identifiers) {
@@ -904,9 +936,9 @@ function chunk(a, n) { const o = []; for (let i = 0; i < a.length; i += n) o.pus
     const x = S.view[lbPos]; if (!x) return;
     const { g, c } = x, img = c && c.img[lbFace] ? c.img[lbFace] : (c && c.img[0]);
     const tok = ++lbTok;
-    $('lbimg').src = img ? (IMG.urls.get(img.l) || IMG.urls.get(img.n) || img.n) : '';
+    $('lbimg').src = img ? (IMG.urls.get(img.l) || IMG.urls.get(img.n) || localSrc(img.n) || img.n) : '';
     if (img && !IMG.urls.has(img.l)) {
-      const keep = IMG.urls.has(img.n);
+      const keep = IMG.urls.has(img.n) || !!localSrc(img.n);
       getBlobURL(img.l).then(b => { if (tok === lbTok && (b || !keep)) $('lbimg').src = b || img.l; }, () => { if (tok === lbTok && !keep) $('lbimg').src = img.l; });
     }
     $('lbimg').alt = c ? c.name : g.name;
@@ -1057,7 +1089,7 @@ function chunk(a, n) { const o = []; for (let i = 0; i < a.length; i += n) o.pus
 
   /* ---------- Start ---------- */
   if (window.innerWidth < 520) { $('ftile').value = 140; $('grid').style.setProperty('--tile', '140px'); }
-  loadCache().finally(() => {
+  Promise.all([loadCache(), loadLocalIndex()]).finally(() => {
     const sample = $('sample-csv').textContent.trim();
     if (sample) loadCSV(sample, 'export_Manabox_2026-11-02_114711.csv');
     else if (location.protocol !== 'file:') autoLoad();
