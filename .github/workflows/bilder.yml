@@ -1,0 +1,51 @@
+name: Kartenbilder laden
+
+# Läuft, sobald eine CSV-Datei im Hauptordner geändert wird, und auf Knopfdruck
+# (Reiter "Actions" -> "Kartenbilder laden" -> "Run workflow").
+on:
+  push:
+    paths:
+      - '*.csv'
+      - 'csv-dateien.json'
+      - 'tools/bilder.py'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: kartenbilder
+  cancel-in-progress: false
+
+jobs:
+  bilder:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bilder von Scryfall laden
+        run: python3 tools/bilder.py
+
+      - name: Neue Bilder im Repository speichern
+        id: commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A bilder
+          if git diff --cached --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Keine Änderungen an den Bildern."
+          else
+            git commit -m "Kartenbilder aktualisiert"
+            git push
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Webseite neu veröffentlichen lassen
+        if: steps.commit.outputs.changed == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/pages/builds"
